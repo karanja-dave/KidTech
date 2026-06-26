@@ -371,29 +371,81 @@ function ProgressBar({ pct }) {
 // ── COVER / EMAIL GATE ────────────────────────────────────────────────────────
 
 function CoverPage({ onStart }) {
-  const [email, setEmail] = useState("");
-  const [consent, setConsent] = useState(false);
-  const [error, setError] = useState("");
-  const [draft, setDraft] = useState(null);
+  const [email, setEmail]           = useState("");
+  const [consent, setConsent]       = useState(false);
+  const [error, setError]           = useState("");
+  const [draft, setDraft]           = useState(null);
   const [emailChecked, setEmailChecked] = useState(false);
+  const [checking, setChecking]     = useState(false); // spinner while querying sheet
 
   const validateEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-  const handleEmailBlur = () => {
-    if (!email) return;
-    if (!validateEmail(email)) { setError("Enter a valid email address."); setEmailChecked(false); return; }
-    if (isEmailUsed(email)) { setError("This email has already been used to submit a response. Each email can only be used once."); setEmailChecked(false); return; }
+  // Called when user leaves the email field
+  const handleEmailBlur = async () => {
+    const trimmed = email.trim();
+    if (!trimmed) return;
+
+    // Basic format check first
+    if (!validateEmail(trimmed)) {
+      setError("Enter a valid email address.");
+      setEmailChecked(false);
+      return;
+    }
+
+    // Fast local cache check (same device, already submitted)
+    if (isEmailUsed(trimmed)) {
+      setError("This email has already been used to submit a response. Each email can only be used once.");
+      setEmailChecked(false);
+      return;
+    }
+
+    // If Apps Script URL is not configured, skip server check and just load draft
+    if (!SHEETS_URL || SHEETS_URL === "PASTE_YOUR_APPS_SCRIPT_URL_HERE") {
+      setError("");
+      setDraft(loadDraft(trimmed));
+      setEmailChecked(true);
+      return;
+    }
+
+    // ── Server-side duplicate check against Google Sheets ────────────────────
+    setChecking(true);
     setError("");
-    const found = loadDraft(email);
-    setDraft(found);
-    setEmailChecked(true);
+    setEmailChecked(false);
+
+    try {
+      const res  = await fetch(`${SHEETS_URL}?email=${encodeURIComponent(trimmed)}`);
+      const json = await res.json();
+
+      if (json.used === true) {
+        setError(
+          "This email has already been used to submit a response on another device or browser. " +
+          "Each email can only be used once."
+        );
+        setChecking(false);
+        return;
+      }
+
+      // Email is free — check for local draft
+      setError("");
+      setDraft(loadDraft(trimmed));
+      setEmailChecked(true);
+    } catch {
+      // Network error — fall back to local cache only, warn user
+      setError(
+        "Could not verify your email against the server (no internet?). " +
+        "You can still continue, but duplicate submissions may not be caught."
+      );
+      setDraft(loadDraft(trimmed));
+      setEmailChecked(true);
+    } finally {
+      setChecking(false);
+    }
   };
 
   const handleStart = (resuming) => {
     if (!consent) { setError("Please agree to the consent statement to continue."); return; }
-    if (!validateEmail(email)) { setError("Enter a valid email address."); return; }
-    if (isEmailUsed(email)) { setError("This email has already been used to submit a response."); return; }
-    onStart(email, resuming && draft ? draft.values : {}, resuming && draft ? draft.section : 0);
+    if (!validateEmail(email.trim())) { setError("Enter a valid email address."); return; }
+    onStart(email.trim(), resuming && draft ? draft.values : {}, resuming && draft ? draft.section : 0);
   };
 
   return (
@@ -426,16 +478,41 @@ function CoverPage({ onStart }) {
 
           {/* Email */}
           <div>
-            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Your email address <span className="text-red-400">*</span></label>
-            <input
-              type="email"
-              value={email}
-              onChange={e => { setEmail(e.target.value); setEmailChecked(false); setDraft(null); setError(""); }}
-              onBlur={handleEmailBlur}
-              placeholder="you@example.com"
-              className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition"
-            />
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5">Used only to save your progress and prevent duplicate submissions.</p>
+            <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+              Your email address <span className="text-red-400">*</span>
+            </label>
+            <div className="relative">
+              <input
+                type="email"
+                value={email}
+                onChange={e => { setEmail(e.target.value); setEmailChecked(false); setDraft(null); setError(""); }}
+                onBlur={handleEmailBlur}
+                placeholder="you@example.com"
+                className="w-full px-4 py-3 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent transition"
+              />
+              {/* Status icon inside the input */}
+              <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                {checking && (
+                  <div className="w-4 h-4 rounded-full border-2 border-teal-500 border-t-transparent animate-spin" />
+                )}
+                {!checking && emailChecked && !error && (
+                  <span className="text-teal-500 text-base">✓</span>
+                )}
+                {!checking && error && (
+                  <span className="text-red-400 text-base">✕</span>
+                )}
+              </div>
+            </div>
+            {checking && (
+              <p className="text-xs text-teal-600 dark:text-teal-400 mt-1.5 flex items-center gap-1">
+                <span>Checking with server…</span>
+              </p>
+            )}
+            {!checking && !error && (
+              <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5">
+                Used only to save your progress and prevent duplicate submissions.
+              </p>
+            )}
           </div>
 
           {/* Draft banner */}
@@ -446,12 +523,12 @@ function CoverPage({ onStart }) {
                 You have a partially completed response saved {formatTime(draft.savedAt)}, on section {draft.section + 1} of 3. You can resume where you left off or start fresh.
               </p>
               <div className="flex gap-2">
-                <button onClick={() => handleStart(true)} disabled={!consent}
-                  className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${consent ? "bg-amber-500 hover:bg-amber-600 text-white" : "bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed"}`}>
+                <button onClick={() => handleStart(true)} disabled={!consent || checking}
+                  className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all ${consent && !checking ? "bg-amber-500 hover:bg-amber-600 text-white" : "bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed"}`}>
                   Resume draft →
                 </button>
-                <button onClick={() => { setDraft(null); deleteDraft(email); handleStart(false); }} disabled={!consent}
-                  className={`flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all ${consent ? "border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30" : "border-slate-200 text-slate-400 cursor-not-allowed"}`}>
+                <button onClick={() => { setDraft(null); deleteDraft(email); handleStart(false); }} disabled={!consent || checking}
+                  className={`flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all ${consent && !checking ? "border-amber-400 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30" : "border-slate-200 text-slate-400 cursor-not-allowed"}`}>
                   Start fresh
                 </button>
               </div>
@@ -475,9 +552,21 @@ function CoverPage({ onStart }) {
 
           {/* Start (only shown when no draft or draft dismissed) */}
           {!draft && (
-            <button onClick={() => handleStart(false)} disabled={!consent || !emailChecked}
-              className={`w-full py-3.5 rounded-2xl text-sm font-semibold transition-all duration-150 ${consent && emailChecked ? "bg-teal-600 hover:bg-teal-700 text-white cursor-pointer" : "bg-slate-200 dark:bg-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed"}`}>
-              {emailChecked ? "Start questionnaire →" : "Enter your email above to continue"}
+            <button
+              onClick={() => handleStart(false)}
+              disabled={!consent || !emailChecked || checking}
+              className={`w-full py-3.5 rounded-2xl text-sm font-semibold transition-all duration-150
+                ${consent && emailChecked && !checking
+                  ? "bg-teal-600 hover:bg-teal-700 text-white cursor-pointer"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed"
+                }`}
+            >
+              {checking
+                ? "Verifying email…"
+                : emailChecked
+                  ? "Start questionnaire →"
+                  : "Enter your email above to continue"
+              }
             </button>
           )}
         </div>
@@ -595,14 +684,16 @@ export default function App() {
     setPhase("submitting");
 
     try {
-      await fetch(SHEETS_URL, {
+      const res  = await fetch(SHEETS_URL, {
         method: "POST",
         mode: "no-cors",  // required for Apps Script — response is opaque but data is written
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, ...values }),
       });
-      // no-cors means we can't read the response, but if fetch didn't throw the request was sent
-      markEmailUsed(email);
+
+      // no-cors gives an opaque response — we can't read result.
+      // The server-side duplicate guard in doPost handles race conditions.
+      markEmailUsed(email);   // cache locally too
       deleteDraft(email);
       setPhase("done");
     } catch (err) {
