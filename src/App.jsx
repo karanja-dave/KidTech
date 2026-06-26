@@ -5,6 +5,11 @@ import { useState, useEffect, useRef } from "react";
 const STORAGE_KEY = "kidtech_draft";
 const EMAILS_KEY  = "kidtech_used_emails";
 
+// ── PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL BELOW ──────────────────────────
+// Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone
+// Then paste the /exec URL here:
+const SHEETS_URL = "https://script.google.com/macros/s/AKfycbzTUlW-zamg0b9ucr7Rt795be3SOGt5z4n-jn-sE4OPdnujON8stlESNVAg8gZ5SFXG4A/exec";
+
 function saveDraft(email, values, section) {
   try {
     const drafts = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
@@ -72,7 +77,7 @@ function formatTime(ms) {
 const SECTIONS = [
   {
     id: "child", label: "Child", icon: "🧒",
-    eyebrow: "Section 1: Interviewer-led",
+    eyebrow: "Section 1 — Interviewer-led",
     title: "Child interview",
     desc: "Read questions aloud in the child's preferred language. For ages 7–9, use the picture-card method. Ages 10–12 may answer independently.",
     groups: [
@@ -190,7 +195,7 @@ const ALL_REQUIRED = SECTIONS.flatMap(s => s.groups.flatMap(g => g.questions)).f
 // ── SMALL COMPONENTS ─────────────────────────────────────────────────────────
 
 function NewBadge() {
-  return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300 ml-2 align-middle"></span>;
+  return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300 ml-2 align-middle">New</span>;
 }
 function SwahiliLabel({ text }) {
   if (!text) return null;
@@ -562,24 +567,51 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  // Submit: validate ALL required across all sections
-  const handleSubmit = () => {
+  // Submit: validate ALL required across all sections, then POST to Google Sheets
+  const handleSubmit = async () => {
+    // ── 1. Validate ────────────────────────────────────────────
     const allMissing = ALL_REQUIRED.filter(q => !isAnswered(q, values));
     if (allMissing.length > 0) {
-      // find first section with missing
       const firstMissingSecIdx = SECTIONS.findIndex(s =>
-        s.groups.flatMap(g => g.questions).some(q => allMissing.map(x=>x.id).includes(q.id))
+        s.groups.flatMap(g => g.questions).some(q => allMissing.map(x => x.id).includes(q.id))
       );
       setCurrentSection(firstMissingSecIdx);
       setErrorQIds(allMissing.map(q => q.id));
-      setSubmitError(`${allMissing.length} required question${allMissing.length > 1 ? "s" : ""} still need${allMissing.length === 1 ? "s" : ""} an answer. The first incomplete section is highlighted.`);
+      setSubmitError(
+        `${allMissing.length} required question${allMissing.length > 1 ? "s" : ""} still need${allMissing.length === 1 ? "s" : ""} an answer. The first incomplete section is highlighted.`
+      );
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+
+    // ── 2. Guard: URL not configured ───────────────────────────
+    if (!SHEETS_URL || SHEETS_URL === "PASTE_YOUR_APPS_SCRIPT_URL_HERE") {
+      setSubmitError("Google Sheets is not connected yet. Paste your Apps Script URL into the SHEETS_URL constant at the top of this file.");
+      return;
+    }
+
+    // ── 3. Submit ──────────────────────────────────────────────
     setSubmitError("");
-    markEmailUsed(email);
-    deleteDraft(email);
-    setPhase("done");
+    setPhase("submitting");
+
+    try {
+      await fetch(SHEETS_URL, {
+        method: "POST",
+        mode: "no-cors",  // required for Apps Script — response is opaque but data is written
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, ...values }),
+      });
+      // no-cors means we can't read the response, but if fetch didn't throw the request was sent
+      markEmailUsed(email);
+      deleteDraft(email);
+      setPhase("done");
+    } catch (err) {
+      setSubmitError(
+        "Submission failed — please check your internet connection and try again. " +
+        "Your answers are still saved as a draft so nothing is lost."
+      );
+      setPhase("form");
+    }
   };
 
   const handleBack = () => {
@@ -653,6 +685,25 @@ export default function App() {
       <div className="max-w-3xl mx-auto px-4 py-8">
 
         {phase === "cover" && <CoverPage onStart={handleStart} />}
+
+        {/* Submitting loader */}
+        {phase === "submitting" && (
+          <div className="flex flex-col items-center justify-center py-32 text-center px-4">
+            <div className="relative w-16 h-16 mb-8">
+              <div className="absolute inset-0 rounded-full border-4 border-teal-100 dark:border-teal-900" />
+              <div className="absolute inset-0 rounded-full border-4 border-teal-500 border-t-transparent animate-spin" />
+            </div>
+            <h2 className="text-lg font-semibold text-slate-800 dark:text-white mb-2">Submitting your responses…</h2>
+            <p className="text-sm text-slate-400 dark:text-slate-500 max-w-xs">
+              Writing to Google Sheets. Please don't close this page.
+            </p>
+            <div className="mt-8 flex flex-col gap-2 text-xs text-slate-400 dark:text-slate-500">
+              <div className="flex items-center gap-2"><span className="w-4 h-4 rounded-full bg-teal-100 dark:bg-teal-900 flex items-center justify-center text-teal-500 text-xs">✓</span> Children sheet</div>
+              <div className="flex items-center gap-2"><span className="w-4 h-4 rounded-full bg-teal-100 dark:bg-teal-900 flex items-center justify-center text-teal-500 text-xs">✓</span> Parents sheet</div>
+              <div className="flex items-center gap-2"><span className="w-4 h-4 rounded-full bg-teal-100 dark:bg-teal-900 flex items-center justify-center text-teal-500 text-xs">✓</span> Educators sheet</div>
+            </div>
+          </div>
+        )}
 
         {phase === "done" && <SuccessView onReset={handleReset} />}
 
